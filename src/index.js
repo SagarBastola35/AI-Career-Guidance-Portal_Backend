@@ -77,12 +77,12 @@ app.get("/api/health", (req, res) => {
 // Error handler
 app.use(errorHandler);
 
-// ✅ Capture server instance so we can extend mobile-friendly timeouts
+// Capture server instance so we can extend mobile-friendly timeouts
 const server = app.listen(PORT, () => {
-  console.log(`🚀 Server running on port ${PORT}`);
+  console.log(`Server running on port ${PORT}`);
 });
 
-// ✅ CRITICAL for mobile uploads — default keepAliveTimeout is 5s,
+// CRITICAL for mobile uploads — default keepAliveTimeout is 5s,
 // which kills idle sockets while the server is processing AI analysis.
 server.keepAliveTimeout = 120000; // 120s idle keep-alive
 server.headersTimeout = 125000;   // must be > keepAliveTimeout
