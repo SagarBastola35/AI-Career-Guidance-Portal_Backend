@@ -15,13 +15,13 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// ✅ Trust Render's reverse proxy so express-rate-limit sees real client IPs
+// Trust Render's reverse proxy so express-rate-limit sees real client IPs
 app.set("trust proxy", 1);
 
 // Security middleware
 app.use(helmet());
 
-// ✅ CORS — allow Vercel frontend + localhost dev
+// CORS — allow Vercel frontend + localhost dev
 const allowedOrigins = [
   process.env.CLIENT_URL,
   "http://localhost:5173",
@@ -31,11 +31,8 @@ const allowedOrigins = [
 app.use(
   cors({
     origin: function (origin, callback) {
-      // Allow requests with no origin (mobile apps, curl, Postman)
       if (!origin) return callback(null, true);
-      if (allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
+      if (allowedOrigins.includes(origin)) return callback(null, true);
       console.warn("CORS blocked origin:", origin);
       return callback(new Error(`CORS blocked: ${origin}`));
     },
@@ -80,6 +77,14 @@ app.get("/api/health", (req, res) => {
 // Error handler
 app.use(errorHandler);
 
-app.listen(PORT, () => {
+// ✅ Capture server instance so we can extend mobile-friendly timeouts
+const server = app.listen(PORT, () => {
   console.log(`🚀 Server running on port ${PORT}`);
 });
+
+// ✅ CRITICAL for mobile uploads — default keepAliveTimeout is 5s,
+// which kills idle sockets while the server is processing AI analysis.
+server.keepAliveTimeout = 120000; // 120s idle keep-alive
+server.headersTimeout = 125000;   // must be > keepAliveTimeout
+server.requestTimeout = 180000;   // 3 min for slow mobile uploads
+server.timeout = 180000;          // overall socket timeout
