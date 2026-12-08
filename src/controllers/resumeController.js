@@ -1,77 +1,71 @@
 import { analyzeResumeWithAI } from "../services/aiService.js";
 import Resume from "../models/Resume.js";
 import fs from "fs";
-import PDF from "pdf-parse/lib/pdf-parse.js";
-import crypto from "crypto";
+import * as pdfModule from "pdf-parse";
 
-/* ============================================================
-   Ensure uploads/ folder exists (Render's filesystem is ephemeral)
-   ============================================================ */
-if (!fs.existsSync("uploads")) {
-  fs.mkdirSync("uploads", { recursive: true });
-  console.log("[Startup] Created uploads/ directory");
+// Fall back to default for safety across versions.
+const PDFParse = pdfModule.PDFParse ?? pdfModule.default;
+
+// Ensure uploads directory exists
+const uploadDir = "uploads";
+if (!fs.existsSync(uploadDir)) {
+  fs.mkdirSync(uploadDir);
 }
 
-/* ============================================================
-   In-memory job store
-   ============================================================ */
-const jobs = new Map();
-
-// Clean up finished/failed jobs older than 30 min
-setInterval(
-  () => {
-    const now = Date.now();
-    for (const [id, job] of jobs) {
-      if (now - job.createdAt > 30 * 60 * 1000) jobs.delete(id);
-    }
-  },
-  5 * 60 * 1000
-);
-
-/* ============================================================
-   Extract text from PDF
-   ============================================================ */
+// Helper to extract text from PDF (pdf-parse v2 API)
 async function extractPdfText(filePath) {
+  if (typeof PDFParse !== "function") {
+    console.error(
+      "pdf-parse v2 PDFParse class not found. Run `npm ls pdf-parse` and ensure it is v2.x.",
+    );
+    return "[PDF parsing library not available – using mock text]";
+  }
+
+  let parser;
   try {
-    const buf = fs.readFileSync(filePath);
-    const pdfData = await PDF(buf);
-    return pdfData.text || "";
-  } catch (err) {
-    console.error("PDF parsing error:", err.message);
+    const dataBuffer = fs.readFileSync(filePath);
+    parser = new PDFParse({ data: new Uint8Array(dataBuffer) });
+    const result = await parser.getText();
+    return result.text || "";
+  } catch (pdfErr) {
+    console.error("PDF parsing error:", pdfErr.message);
     return "[Could not extract text from PDF]";
+  } finally {
+    if (parser) {
+      try {
+        await parser.destroy();
+      } catch {
+        /* ignore cleanup errors */
+      }
+    }
   }
 }
 
-/* ============================================================
-   Background job processor
-   Runs AFTER the HTTP response has already been sent.
-   ============================================================ */
-async function processResumeJob(jobId, filePath, fileName, mimetype, userId) {
-  const startedAt = Date.now();
+export const uploadResume = async (req, res) => {
+  let filePath = null;
   try {
-    // 1. Extract text
-    const lower = fileName.toLowerCase();
-    const isPdf =
-      mimetype === "application/pdf" ||
-      (mimetype === "application/octet-stream" && lower.endsWith(".pdf")) ||
-      lower.endsWith(".pdf");
-
-    let extractedText = "";
-    if (isPdf) {
-      extractedText = await extractPdfText(filePath);
-    } else if (mimetype === "text/plain" || lower.endsWith(".txt")) {
-      extractedText = fs.readFileSync(filePath, "utf8");
-    } else {
-      throw new Error("Only PDF or TXT files are supported");
+    if (!req.file) {
+      return res.status(400).json({ message: "No file uploaded" });
     }
 
-    // 2. AI analysis (slow — 30-60s)
+    filePath = req.file.path;
+    let extractedText = "";
+
+    if (req.file.mimetype === "application/pdf") {
+      extractedText = await extractPdfText(filePath);
+    } else if (req.file.mimetype === "text/plain") {
+      extractedText = fs.readFileSync(filePath, "utf8");
+    } else {
+      extractedText = "Text extraction not fully supported for this file type.";
+    }
+
+    // AI analysis (mock or real)
     const analysis = await analyzeResumeWithAI(extractedText);
 
-    // 3. Save to DB
+    // Save resume record
     const resume = await Resume.create({
-      user: userId,
-      fileName,
+      user: req.user._id,
+      fileName: req.file.originalname,
       fileUrl: filePath,
       extractedText: extractedText.substring(0, 1000),
       analysis: {
@@ -84,108 +78,31 @@ async function processResumeJob(jobId, filePath, fileName, mimetype, userId) {
       },
     });
 
-    // 4. Update job store
-    const existing = jobs.get(jobId);
-    jobs.set(jobId, {
-      status: "completed",
-      result: {
+    // Clean up uploaded file
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+
+    res.status(201).json({
+      message: "Resume uploaded and analyzed successfully",
+      resume: {
         id: resume._id,
         fileName: resume.fileName,
         uploadedAt: resume.uploadedAt,
         analysis: resume.analysis,
       },
-      createdAt: existing?.createdAt || Date.now(),
     });
-
-    console.log(
-      `[Job ${jobId}] completed in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`
-    );
-  } catch (err) {
-    console.error(`[Job ${jobId}] failed:`, err.message);
-    const existing = jobs.get(jobId);
-    jobs.set(jobId, {
-      status: "error",
-      error: err.message,
-      createdAt: existing?.createdAt || Date.now(),
-    });
-  } finally {
-    // Always clean up the uploaded file
-    try {
-      if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    } catch {
-      /* ignore */
+  } catch (error) {
+    console.error("Resume upload error:", error);
+    if (filePath && fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
     }
-  }
-}
-
-/* ============================================================
-   POST /api/resume/upload
-   Returns jobId in <3s — mobile-safe.
-   ============================================================ */
-export const uploadResume = async (req, res) => {
-  try {
-    if (!req.file) {
-      return res.status(400).json({ message: "No file uploaded" });
-    }
-
-    // ✅ Capture everything BEFORE the response finishes
-    const jobId = crypto.randomUUID();
-    const filePath = req.file.path;
-    const originalName = req.file.originalname;
-    const mimetype = req.file.mimetype;
-    const userId = req.user._id;
-
-    jobs.set(jobId, { status: "processing", createdAt: Date.now() });
-
-    console.log(
-      `[Job ${jobId}] started for ${originalName} (${req.file.size} bytes)`
-    );
-
-    // 🔑 Respond immediately — this is the mobile fix
-    res.status(202).json({
-      jobId,
-      status: "processing",
-      message: "Resume received, processing started",
-    });
-
-    // 🔥 Fire-and-forget with captured values (no req reference)
-    setImmediate(() => {
-      processResumeJob(jobId, filePath, originalName, mimetype, userId);
-    });
-  } catch (err) {
-    console.error("Upload error:", err);
     res
       .status(500)
-      .json({ message: "Failed to start processing", error: err.message });
+      .json({ message: "Failed to process resume", error: error.message });
   }
 };
 
-/* ============================================================
-   GET /api/resume/status/:jobId
-   Fast polling endpoint.
-   ============================================================ */
-export const getJobStatus = (req, res) => {
-  const { jobId } = req.params;
-  const job = jobs.get(jobId);
-
-  if (!job) {
-    return res.status(404).json({ status: "not_found" });
-  }
-
-  if (job.status === "completed") {
-    return res.json({ status: "completed", resume: job.result });
-  }
-
-  if (job.status === "error") {
-    return res.json({ status: "error", error: job.error });
-  }
-
-  return res.json({ status: "processing" });
-};
-
-/* ============================================================
-   Existing list/get/delete endpoints (unchanged)
-   ============================================================ */
 export const getUserResumes = async (req, res) => {
   try {
     const resumes = await Resume.find({ user: req.user._id }).sort({
@@ -206,9 +123,12 @@ export const getResumeById = async (req, res) => {
       _id: req.params.id,
       user: req.user._id,
     });
-    if (!resume) return res.status(404).json({ message: "Resume not found" });
+    if (!resume) {
+      return res.status(404).json({ message: "Resume not found" });
+    }
     res.json(resume);
   } catch (error) {
+    console.error("Get resume error:", error);
     res
       .status(500)
       .json({ message: "Failed to fetch resume", error: error.message });
@@ -221,11 +141,16 @@ export const deleteResume = async (req, res) => {
       _id: req.params.id,
       user: req.user._id,
     });
-    if (!resume) return res.status(404).json({ message: "Resume not found" });
+    if (!resume) {
+      return res.status(404).json({ message: "Resume not found" });
+    }
     res.json({ message: "Resume deleted successfully" });
   } catch (error) {
+    console.error("Delete resume error:", error);
     res
       .status(500)
       .json({ message: "Failed to delete resume", error: error.message });
   }
 };
+
+
