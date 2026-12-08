@@ -1,4 +1,3 @@
-
 import express from "express";
 import mongoose from "mongoose";
 import cors from "cors";
@@ -16,13 +15,32 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// ✅ Trust Render's reverse proxy so express-rate-limit sees real client IPs
+app.set("trust proxy", 1);
+
 // Security middleware
 app.use(helmet());
+
+// ✅ CORS — allow Vercel frontend + localhost dev
+const allowedOrigins = [
+  process.env.CLIENT_URL,
+  "http://localhost:5173",
+  "https://ai-career-guidance-portal-frontend.vercel.app",
+].filter(Boolean);
+
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || "http://localhost:5173",
+    origin: function (origin, callback) {
+      // Allow requests with no origin (mobile apps, curl, Postman)
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      console.warn("CORS blocked origin:", origin);
+      return callback(new Error(`CORS blocked: ${origin}`));
+    },
     credentials: true,
-  }),
+  })
 );
 
 // Rate limiting
@@ -30,6 +48,8 @@ const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 100,
   message: "Too many requests from this IP",
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 app.use("/api", limiter);
 
