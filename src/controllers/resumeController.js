@@ -4,18 +4,33 @@ import fs from "fs";
 import PDF from "pdf-parse/lib/pdf-parse.js";
 import crypto from "crypto";
 
-/* ---------- In-memory job store ---------- */
+/* ============================================================
+   Ensure uploads/ folder exists (Render's filesystem is ephemeral)
+   ============================================================ */
+if (!fs.existsSync("uploads")) {
+  fs.mkdirSync("uploads", { recursive: true });
+  console.log("[Startup] Created uploads/ directory");
+}
+
+/* ============================================================
+   In-memory job store
+   ============================================================ */
 const jobs = new Map();
 
-// Clean up finished/failed jobs after 30 min
-setInterval(() => {
-  const now = Date.now();
-  for (const [id, job] of jobs) {
-    if (now - job.createdAt > 30 * 60 * 1000) jobs.delete(id);
-  }
-}, 5 * 60 * 1000);
+// Clean up finished/failed jobs older than 30 min
+setInterval(
+  () => {
+    const now = Date.now();
+    for (const [id, job] of jobs) {
+      if (now - job.createdAt > 30 * 60 * 1000) jobs.delete(id);
+    }
+  },
+  5 * 60 * 1000
+);
 
-/* ---------- Extract text from PDF ---------- */
+/* ============================================================
+   Extract text from PDF
+   ============================================================ */
 async function extractPdfText(filePath) {
   try {
     const buf = fs.readFileSync(filePath);
@@ -27,23 +42,24 @@ async function extractPdfText(filePath) {
   }
 }
 
-/* ---------- Background job processor ---------- */
+/* ============================================================
+   Background job processor
+   Runs AFTER the HTTP response has already been sent.
+   ============================================================ */
 async function processResumeJob(jobId, filePath, fileName, mimetype, userId) {
+  const startedAt = Date.now();
   try {
     // 1. Extract text
+    const lower = fileName.toLowerCase();
     const isPdf =
       mimetype === "application/pdf" ||
-      (mimetype === "application/octet-stream" &&
-        fileName.toLowerCase().endsWith(".pdf")) ||
-      fileName.toLowerCase().endsWith(".pdf");
+      (mimetype === "application/octet-stream" && lower.endsWith(".pdf")) ||
+      lower.endsWith(".pdf");
 
     let extractedText = "";
     if (isPdf) {
       extractedText = await extractPdfText(filePath);
-    } else if (
-      mimetype === "text/plain" ||
-      fileName.toLowerCase().endsWith(".txt")
-    ) {
+    } else if (mimetype === "text/plain" || lower.endsWith(".txt")) {
       extractedText = fs.readFileSync(filePath, "utf8");
     } else {
       throw new Error("Only PDF or TXT files are supported");
@@ -68,7 +84,7 @@ async function processResumeJob(jobId, filePath, fileName, mimetype, userId) {
       },
     });
 
-    // 4. Store result in job store
+    // 4. Update job store
     const existing = jobs.get(jobId);
     jobs.set(jobId, {
       status: "completed",
@@ -81,7 +97,9 @@ async function processResumeJob(jobId, filePath, fileName, mimetype, userId) {
       createdAt: existing?.createdAt || Date.now(),
     });
 
-    console.log(`[Job ${jobId}] completed successfully`);
+    console.log(
+      `[Job ${jobId}] completed in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`
+    );
   } catch (err) {
     console.error(`[Job ${jobId}] failed:`, err.message);
     const existing = jobs.get(jobId);
@@ -102,7 +120,7 @@ async function processResumeJob(jobId, filePath, fileName, mimetype, userId) {
 
 /* ============================================================
    POST /api/resume/upload
-   Returns a jobId immediately (fast), processes in background.
+   Returns jobId in <3s — mobile-safe.
    ============================================================ */
 export const uploadResume = async (req, res) => {
   try {
@@ -110,28 +128,29 @@ export const uploadResume = async (req, res) => {
       return res.status(400).json({ message: "No file uploaded" });
     }
 
+    // ✅ Capture everything BEFORE the response finishes
     const jobId = crypto.randomUUID();
+    const filePath = req.file.path;
+    const originalName = req.file.originalname;
+    const mimetype = req.file.mimetype;
+    const userId = req.user._id;
+
     jobs.set(jobId, { status: "processing", createdAt: Date.now() });
 
-    console.log(`[Job ${jobId}] started for ${req.file.originalname} (${req.file.size} bytes)`);
+    console.log(
+      `[Job ${jobId}] started for ${originalName} (${req.file.size} bytes)`
+    );
 
-    // 🔑 Respond IMMEDIATELY — this is what fixes mobile uploads.
-    // The client gets a response in <5s, so no NAT timeout.
+    // 🔑 Respond immediately — this is the mobile fix
     res.status(202).json({
       jobId,
       status: "processing",
       message: "Resume received, processing started",
     });
 
-    // 🔥 Fire-and-forget: process in background
+    // 🔥 Fire-and-forget with captured values (no req reference)
     setImmediate(() => {
-      processResumeJob(
-        jobId,
-        req.file.path,
-        req.file.originalname,
-        req.file.mimetype,
-        req.user._id
-      );
+      processResumeJob(jobId, filePath, originalName, mimetype, userId);
     });
   } catch (err) {
     console.error("Upload error:", err);
@@ -143,7 +162,7 @@ export const uploadResume = async (req, res) => {
 
 /* ============================================================
    GET /api/resume/status/:jobId
-   Fast polling endpoint (<100ms).
+   Fast polling endpoint.
    ============================================================ */
 export const getJobStatus = (req, res) => {
   const { jobId } = req.params;
@@ -154,24 +173,19 @@ export const getJobStatus = (req, res) => {
   }
 
   if (job.status === "completed") {
-    return res.json({
-      status: "completed",
-      resume: job.result,
-    });
+    return res.json({ status: "completed", resume: job.result });
   }
 
   if (job.status === "error") {
-    return res.json({
-      status: "error",
-      error: job.error,
-    });
+    return res.json({ status: "error", error: job.error });
   }
 
-  // Still processing
   return res.json({ status: "processing" });
 };
 
-/* ---------- Existing list/get/delete endpoints (unchanged) ---------- */
+/* ============================================================
+   Existing list/get/delete endpoints (unchanged)
+   ============================================================ */
 export const getUserResumes = async (req, res) => {
   try {
     const resumes = await Resume.find({ user: req.user._id }).sort({
