@@ -1,5 +1,6 @@
 import express from "express";
 import multer from "multer";
+import fs from "fs";
 import { protect } from "../middleware/auth.js";
 import {
   uploadResume,
@@ -8,6 +9,9 @@ import {
   getResumeById,
   deleteResume,
 } from "../controllers/resumeController.js";
+
+// Ensure uploads folder exists before Multer tries to write to it
+if (!fs.existsSync("uploads")) fs.mkdirSync("uploads", { recursive: true });
 
 const router = express.Router();
 
