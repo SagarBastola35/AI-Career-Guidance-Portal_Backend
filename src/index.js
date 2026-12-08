@@ -1,4 +1,4 @@
-// backend/src/index.js
+
 import express from "express";
 import mongoose from "mongoose";
 import cors from "cors";
@@ -40,7 +40,7 @@ app.use(express.urlencoded({ extended: true }));
 // Database connection
 mongoose
   .connect(process.env.MONGODB_URI)
-  .then(() => console.log("✅ MongoDB connected successfully"))
+  .then(() => console.log("MongoDB connected successfully"))
   .catch((err) => console.error("MongoDB connection error:", err));
 
 // Routes

@@ -1,5 +1,3 @@
-
-// backend/src/services/aiService.js
 import Groq from "groq-sdk";
 import dotenv from "dotenv";
 
@@ -11,17 +9,17 @@ const groqApiKey = process.env.GROQ_API_KEY;
 if (groqApiKey && groqApiKey.startsWith("gsk_")) {
   try {
     groq = new Groq({ apiKey: groqApiKey });
-    console.log("✅ Groq AI initialized with free API key");
+    console.log("Groq AI initialized with free API key");
   } catch (err) {
-    console.warn("⚠️ Groq init failed:", err.message);
+    console.warn("Groq init failed:", err.message);
   }
 } else {
   console.log(
-    "⚠️ No valid Groq API key – using MOCK responses for all AI features",
+    "No valid Groq API key – using MOCK responses for all AI features",
   );
 }
 
-// ---------- MOCK DATA (used when no API key or API fails) ----------
+// MOCK DATA (used when no API key or API fails) 
 const getMockCareerRecommendations = () => ({
   careerPaths: [
     {
@@ -80,7 +78,7 @@ const getMockSkillGap = () => ({
   ],
 });
 
-// ---------- Helper: Safe JSON parsing with repair ----------
+// Helper: Safe JSON parsing with repair 
 function safeJSONParse(content, fallback) {
   try {
     // Clean the content: remove markdown code blocks
@@ -111,7 +109,7 @@ function safeJSONParse(content, fallback) {
   }
 }
 
-// ---------- Helper for real Groq calls (JSON mode) ----------
+// Helper for real Groq calls (JSON mode) 
 async function callGroq(systemPrompt, userPrompt, jsonMode = false) {
   if (!groq) throw new Error("Groq not available");
   const messages = [
@@ -122,10 +120,12 @@ async function callGroq(systemPrompt, userPrompt, jsonMode = false) {
     messages.push({ role: "assistant", content: "```json\n" });
   }
   const response = await groq.chat.completions.create({
-    model: "llama-3.1-8b-instant",
+    // model: "llama-3.1-8b-instant",
+    model: "openai/gpt-oss-20b",
     messages,
     temperature: 0.7,
-    max_tokens: 800,
+    // max_tokens: 800,
+    max_tokens: 4096,
   });
   let content = response.choices[0]?.message?.content || "";
   if (jsonMode) {
@@ -136,7 +136,7 @@ async function callGroq(systemPrompt, userPrompt, jsonMode = false) {
   return content;
 }
 
-// ---------- EXPORTED FUNCTIONS (all with fallback to mock and safe JSON parse) ----------
+//  EXPORTED FUNCTIONS (all with fallback to mock and safe JSON parse)
 export const generateCareerRecommendations = async (userProfile) => {
   try {
     if (!groq) {
@@ -171,7 +171,7 @@ export const chatWithCareerAssistant = async (message, userContext) => {
       return getMockChatResponse(message);
     }
     console.log("🤖 Sending request to Groq API for chat...");
-    const systemPrompt = `You are a professional career guidance assistant. User context: Skills: ${userContext.skills?.join(", ") || "Unknown"}, Experience: ${userContext.experience || "Unknown"}. Provide helpful, actionable career advice. Be concise but informative.`;
+    const systemPrompt = `You are a professional career guidance assistant developed by Sagar Bastola. User context: Skills: ${userContext.skills?.join(", ") || "Unknown"}, Experience: ${userContext.experience || "Unknown"}. Provide helpful, actionable career advice. Be concise but informative.`;
     const reply = await callGroq(systemPrompt, message, false);
     return { reply };
   } catch (error) {

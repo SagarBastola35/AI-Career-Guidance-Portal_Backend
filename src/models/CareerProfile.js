@@ -33,7 +33,7 @@ const careerProfileSchema = new mongoose.Schema(
     skillGapAnalysis: {
       targetRole: String,
       missingSkills: [String],
-      // ✅ Allow objects or strings to prevent CastError
+      //Allow objects or strings to prevent CastError
       recommendedCourses: [mongoose.Schema.Types.Mixed],
       lastUpdated: Date,
     },
